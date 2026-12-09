@@ -120,8 +120,8 @@ function testScope() {
   }
   if (sel.type === "file") {
     const f = fileOf(sel.id), ids = new Set((byModule.get(f.module) || []).filter(s => s.file === f.file).map(s => s.id));
-    const sibling = f.file.replace(/(\.[^./]+)$/, "_test$1"), uses = usesAny(ids);
-    return { title: f.file.split("/").pop(), match: t => t.file === sibling || uses(t), header: box => fileCard(box, f) };
+    const uses = usesAny(ids);
+    return { title: f.file.split("/").pop(), match: t => testFileFor(f.file, t.file) || uses(t), header: box => fileCard(box, f) };
   }
   if (sel.type === "module" || sel.type === "group") {
     const ids = new Set(sel.type === "module" ? [sel.id] : (groups.get(sel.id) || { modules: [] }).modules);
@@ -255,8 +255,17 @@ function showTests() {
   for (const text of [testState.error, report.error]) if (text) box.appendChild(h("p", { class: "tests-error" }, text));
   if (scope.header) scope.header(box);
   if (!scope.all) box.appendChild(h("h2", {}, `Tests for ${scope.title}`));
-  if (!visible.length) return note(scope.all ? "No tests found. Treaty runs Go tests: the Test, Fuzz and Example functions of _test.go files." : `No test uses ${scope.title}.`);
+  if (!visible.length) return note(scope.all ? "No tests found. Treaty runs Go tests, the Test, Fuzz and Example functions of _test.go files, and C# tests, the xUnit, NUnit and MSTest methods of test projects." : `No test uses ${scope.title}.`);
   box.appendChild(testTree(visible, !scope.all));
+}
+// testFileFor reports whether a test file is named for a source file:
+// foo_test.go beside foo.go, and FooTests.cs or FooTest.cs, in a test
+// project anywhere, for Foo.cs.
+function testFileFor(file, test) {
+  if (!test) return false;
+  const name = file.split("/").pop(), stem = name.replace(/\.[^.]+$/, ""), testName = test.split("/").pop();
+  if (name.endsWith(".cs")) return testName === stem + "Tests.cs" || testName === stem + "Test.cs";
+  return test === file.replace(/(\.[^./]+)$/, "_test$1");
 }
 // testTree lays the tests out like a file tree: directories, then each
 // package's tests, then the subtests its runs reported.

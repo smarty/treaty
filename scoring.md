@@ -110,7 +110,7 @@ Treaty instruments code itself rather than relying on each language's coverage t
 - Tests that call `t.Parallel()` run together, which blurs attribution. Treaty marks counters it cannot attribute to a single test as shared, and can run with parallelism off when a contract's measures need exact attribution.
 - Counters are written to a file per test binary, and Treaty reads them after the run, as it reads cover profiles today.
 
-The Tests tab's `go test -coverprofile` runs are replaced by this instrumentation, and block coverage is drawn as the ring exactly as before. Like the Tests tab, it starts with Go. JavaScript, TypeScript and Python follow with the same counters once Treaty runs their tests.
+The Tests tab's `go test -coverprofile` runs are replaced by this instrumentation, and block coverage is drawn as the ring exactly as before. Like the Tests tab, it covers Go and C#. JavaScript, TypeScript and Python follow with the same counters once Treaty runs their tests.
 
 ## Measures
 
@@ -181,7 +181,7 @@ For each interface, a matrix of implementations by the shared suites run against
 
 1. **Examples**, static and cheap: it reuses the Tests tab's filter of tests by symbol. Built.
 2. **Error congruence**, purely structural, and it pays off sentinel-error discipline right away. Built.
-3. **Treaty's own instrumentation** for Go, replacing `go test -coverprofile`, with counters attributed per test. Reach, decisions and boundaries depend on it. Built.
+3. **Treaty's own instrumentation** for Go, replacing `go test -coverprofile`, and for C#, with counters attributed per test. Reach, decisions and boundaries depend on it. Built.
 4. **Contract-scoped reach**, then **decisions** and **boundaries**, all read from the same counters. Built.
 5. **Pseudo-tested detection**, the cheapest real evidence of sensitivity, and it maps to contracts one to one.
 6. **Port conformance**. Dropped on October 6, 2026: it assumes an architecture built on ports, and Treaty serves five.
@@ -207,6 +207,14 @@ Examples and error congruence are built for Go, and show as rows of a module's m
 - for a comparison in a condition with an exported constant, whether the value was below, at or above it, by `cmp.Compare`; bool constants are left out.
 
 Test files get one statement at the top of each `Test` and `Fuzz` function, `t.Cleanup(...)`, so the test's span includes its subtests, and a `defer` in each `Example`. When a test ends, the counters that rose since it started are its hits. A test that ran while another did is marked shared. A run whose instrumented build fails runs again plainly with `-coverprofile`, measuring lines only. The whole of this repository instruments, builds and runs this way: 62 files, about 10,000 probes.
+
+**C# instrumentation.** Treaty runs each test project with `dotnet test`, which runs xUnit, NUnit and MSTest alike, building into a cache under `~/.treaty` with `--artifacts-path`, so the tree's `bin` and `obj` are never touched. An MSBuild target, passed in with `CustomAfterMicrosoftCommonTargets`, compiles rewritten copies of the files of the test project and every project it references in place of the originals. Each copy starts with `#pragma warning disable` and a `#line` naming the original, so compiler errors and stack traces name the tree's files and lines. Each assembly gets its own runtime class, and they share their counters through `AppDomain` data, so a test sees every assembly it reaches. It counts what Go's does, with these differences:
+
+- blocks include accessor, lambda and local function bodies, `do`, `foreach`, `try`, `catch` and `finally`, and each `switch` section, counted once under stacked labels; a statement an `if`, `else` or loop runs without braces gets them, on its own line;
+- the conditions of `if`, `while`, `do` and `for` count both outcomes, except a literal `true` or `false`, which would hide a loop that never ends; a condition or operand holding `is`, or holding `out` beside `&&`, `||`, `?:` or `??`, is left as it is, since the compiler can only tell a variable it assigns is set when it sees the expression whole;
+- a boundary is a comparison with a `const` of a numeric or `char` type, named `Type.Name`, or `Name` in its own file; the value passes through a call that records where it fell, by `Comparer<T>.Default`, and returns it, so the comparison is unchanged.
+
+Expression-bodied members, switch expressions and the conditional operator count nothing. Test methods get `using var` starting their run at the top of the body; the rows of a theory or test case are one test, which fails when any row does. A run whose instrumented build fails runs again plainly, measuring nothing, and the map shows the build's errors.
 
 **Reach, decisions and boundaries** show under Tests run in a module's metrics and a contract's inspector, in the live map, with Before empty since runs measure the working tree. A contract's code is its body or its methods' bodies and every function they call within the module; only tests that use the contract count. For a module, only tests that use one of its top-level contracts count. Reach is blocks run of all blocks, decisions are outcomes reached of all outcomes, and boundaries are comparisons seen below, at and above of all comparisons with exported constants (at and one side for `==` and `!=`).
 

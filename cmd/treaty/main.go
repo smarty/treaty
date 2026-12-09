@@ -352,7 +352,7 @@ func build(root string) (*app.Service, *app.Tests) {
 		filesystem.NewPreferences(treatyHome("settings.json")),
 	)
 
-	suites := []app.TestSuite{golang.NewTestSuite()}
+	suites := []app.TestSuite{golang.NewTestSuite(), csharp.NewTestSuite()}
 	service.UseTestSuites(suites...)
 	return service, app.NewTests(root, extractors, suites)
 }

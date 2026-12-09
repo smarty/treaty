@@ -59,28 +59,45 @@ func NewExtractor() *Extractor {
 //   - result: the normalized graph, without layers.
 //   - err: a file could not be read.
 func (this *Extractor) Extract(root string) (result *graph.Graph, err error) {
+	read, err := this.extract(root, false)
+	return read.graph, err
+}
+
+// extraction is what extract reads: the graph, each file's parse, the
+// symbol each declaration became, and the projects.
+type extraction struct {
+	graph    *graph.Graph
+	states   []*fileState
+	made     built
+	projects *projectSet
+}
+
+// extract reads root's C# files into one graph, with the files of test
+// projects when tests is set.
+func (this *Extractor) extract(root string, tests bool) (read extraction, err error) {
 	this.skipped = nil
 	found, err := walk(root)
 	if err != nil {
-		return nil, err
+		return extraction{}, err
 	}
 
 	projects, err := readProjects(root, found.projects)
 	if err != nil {
-		return nil, err
+		return extraction{}, err
 	}
 
-	this.skipped = append(this.skipped, projects.skipped...)
 	var states []*fileState
+
+	this.skipped = append(this.skipped, projects.skipped...)
 	for _, file := range found.sources {
 		owner := projects.owner(file)
-		if owner.test || generatedName(file) {
+		if owner.test && !tests || generatedName(file) {
 			continue
 		}
 
 		src, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
 		if err != nil {
-			return nil, err
+			return extraction{}, err
 		}
 
 		if generatedText(src) {
@@ -104,7 +121,7 @@ func (this *Extractor) Extract(root string) (result *graph.Graph, err error) {
 		})
 	}
 
-	result = graph.New()
+	result := graph.New()
 	for _, state := range states {
 		module := result.AddModule(&graph.Module{ID: state.module, Language: Language, Path: state.dir})
 		module.Files = append(module.Files, state.path)
@@ -118,10 +135,10 @@ func (this *Extractor) Extract(root string) (result *graph.Graph, err error) {
 	}
 
 	mergePartials(states)
-	built := symbols(states, result)
+	made := symbols(states, result)
 	public := map[string]bool{}
-	for _, each := range built.order {
-		if built.assembly[each.ID] {
+	for _, each := range made.order {
+		if made.assembly[each.ID] {
 			public[each.Module] = true
 		}
 	}
@@ -130,9 +147,9 @@ func (this *Extractor) Extract(root string) (result *graph.Graph, err error) {
 		module.Private = !public[module.ID]
 	}
 
-	references(states, result, built, projects)
+	references(states, result, made, projects)
 	result.Normalize()
-	return result, nil
+	return extraction{graph: result, states: states, made: made, projects: projects}, nil
 }
 
 // source is one declaration of a symbol and the file it came from.
