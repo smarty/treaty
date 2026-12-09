@@ -308,48 +308,6 @@ func (this *instrumenter) columns(start, end int) (column, endColumn int) {
 	return column, endColumn
 }
 
-// composite reports whether the brace at tokens[open], in the header of an
-// if, for or switch statement, opens a composite literal rather than the
-// statement's block: a literal there must be parenthesized unless its type
-// starts with [ or map, as in []int{1, 2}. A struct type's literal there is
-// read as the block.
-func (this *instrumenter) composite(open int) bool {
-	index, names := open-1, 0
-	for index >= 0 && (this.tokens[index].kind == tokenIdent && !isKeyword(this.tokens[index].text) || this.tokens[index].is(".") || this.tokens[index].is("*")) {
-		if this.tokens[index].kind == tokenIdent {
-			names++
-		}
-
-		index--
-	}
-
-	if index < 0 || names == 0 || !this.tokens[index].is("]") {
-		return false
-	}
-
-	// The type's [ follows an operator, range or map, as in []T or
-	// map[K]V; an index expression's follows what it indexes, as in x[i].
-	for depth := 0; index >= 0; index-- {
-		switch {
-		case this.tokens[index].is("]"):
-			depth++
-		case this.tokens[index].is("["):
-			depth--
-		}
-
-		if depth == 0 {
-			break
-		}
-	}
-
-	if index <= 0 {
-		return index == 0
-	}
-
-	before := this.tokens[index-1]
-	return before.is("map") || !(before.kind == tokenIdent && !isKeyword(before.text) || before.is(")") || before.is("]") || before.is("}") || before.kind == tokenString)
-}
-
 // condition counts a condition's outcomes, its operands' outcomes when it
 // joins several with && or ||, and the comparisons with exported constants
 // among them.
@@ -454,7 +412,10 @@ func (this *instrumenter) function(at int) int {
 
 // header finds the opening brace of the block of the if, for or switch
 // statement whose header starts at tokens[from], instrumenting function
-// literals in it, or -1.
+// literals in it, or -1. It skips the braces of struct and interface types
+// and of composite literals, as in []struct{ a int }{{1}} or []func(){f}: a
+// literal there must be parenthesized unless its type starts with [, map or
+// struct.
 func (this *instrumenter) header(from int) int {
 	depth := 0
 	for index := from; index < len(this.tokens); index++ {
@@ -462,14 +423,29 @@ func (this *instrumenter) header(from int) int {
 		switch {
 		case current.is("func"):
 			index = this.function(index)
+		case depth == 0 && (current.is("[") || current.is("map")):
+			if open := this.literal(index); open >= 0 {
+				index = open
+				depth++
+			} else if current.is("[") {
+				depth++
+			}
+		case (current.is("struct") || current.is("interface")) && index+1 < len(this.tokens) && this.tokens[index+1].is("{"):
+			index = this.matching(index + 1)
+			if index+1 < len(this.tokens) && this.tokens[index+1].is("{") {
+				index++
+				depth++
+			}
 		case current.is("(") || current.is("["):
 			depth++
 		case current.is(")") || current.is("]"):
 			depth--
-		case current.is("{") && depth == 0 && this.composite(index):
-			index = this.matching(index)
 		case current.is("{") && depth == 0:
 			return index
+		case current.is("{"):
+			depth++
+		case current.is("}"):
+			depth--
 		}
 	}
 
@@ -509,6 +485,24 @@ func (this *instrumenter) ifStatement(at int) int {
 	}
 
 	return next
+}
+
+// literal finds the opening brace of the composite literal whose slice,
+// array or map type starts at tokens[at], or -1 when there is none there,
+// as when the [ indexes what comes before it, as in x[i].
+func (this *instrumenter) literal(at int) int {
+	if previous := at - 1; this.tokens[at].is("[") && previous >= 0 {
+		before := this.tokens[previous]
+		if before.kind == tokenIdent && !isKeyword(before.text) || before.kind == tokenNumber || before.kind == tokenString || before.kind == tokenChar || before.is(")") || before.is("]") || before.is("}") {
+			return -1
+		}
+	}
+
+	if end := this.typeEnd(at); end < len(this.tokens) && this.tokens[end].is("{") {
+		return end
+	}
+
+	return -1
 }
 
 // matching finds the brace that closes the one at tokens[open].
@@ -696,6 +690,58 @@ func (this *instrumenter) testing(at int, name string) bool {
 	}
 
 	return false
+}
+
+// typeEnd finds the index after the type that starts at tokens[at], or at
+// when no type starts there.
+func (this *instrumenter) typeEnd(at int) int {
+	if at >= len(this.tokens) {
+		return at
+	}
+
+	next := func(index int) bool { return index < len(this.tokens) && this.tokens[index].is("{") }
+	current := this.tokens[at]
+	switch {
+	case current.is("["):
+		return this.typeEnd(matching(this.tokens, at) + 1)
+	case current.is("map") && at+1 < len(this.tokens) && this.tokens[at+1].is("["):
+		return this.typeEnd(matching(this.tokens, at+1) + 1)
+	case current.is("*") || current.is("<-"):
+		return this.typeEnd(at + 1)
+	case current.is("chan") && at+1 < len(this.tokens) && this.tokens[at+1].is("<-"):
+		return this.typeEnd(at + 2)
+	case current.is("chan"):
+		return this.typeEnd(at + 1)
+	case (current.is("struct") || current.is("interface")) && next(at+1):
+		return this.matching(at+1) + 1
+	case current.is("(") || current.is("func") && at+1 < len(this.tokens) && this.tokens[at+1].is("("):
+		if current.is("(") {
+			return matching(this.tokens, at) + 1
+		}
+
+		// A result may follow the parameters: a list, a type or nothing.
+		end := matching(this.tokens, at+1) + 1
+		if end < len(this.tokens) && !next(end) {
+			if result := this.typeEnd(end); result > end {
+				return result
+			}
+		}
+
+		return end
+	case current.kind == tokenIdent && !isKeyword(current.text):
+		end := at + 1
+		if end+1 < len(this.tokens) && this.tokens[end].is(".") && this.tokens[end+1].kind == tokenIdent {
+			end += 2
+		}
+
+		if end < len(this.tokens) && this.tokens[end].is("[") {
+			end = matching(this.tokens, end) + 1
+		}
+
+		return end
+	}
+
+	return at
 }
 
 // variable reports whether tokens[start:end] could hold a value that varies:

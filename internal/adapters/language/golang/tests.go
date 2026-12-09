@@ -38,7 +38,8 @@ const (
 )
 
 var (
-	ErrGoTest = errors.New("go test failed")
+	ErrGoTest          = errors.New("go test failed")
+	ErrNotInstrumented = errors.New("reach, decisions and boundaries were not measured")
 
 	// exampleOutput finds the comment that makes go test check an example.
 	exampleOutput = regexp.MustCompile(`^\s*//\s*(Unordered output|Output):`)
@@ -61,20 +62,24 @@ type event struct {
 }
 
 // followed is what reading one go test's events found: the package
-// directories they named, and whether a package failed to build.
+// directories they named, whether a package failed to build, and the
+// build's output.
 type followed struct {
 	dirs        map[string]bool
 	buildFailed bool
+	buildOutput string
 }
 
 // instrumented is one Go module instrumented for a run: the overlay that
-// builds it, the temporary directory holding its files, and its
-// instrumented files with their probes, in counter order.
+// builds it, the temporary directory holding its files, its instrumented
+// files with their probes, in counter order, and the file of the tree each
+// file of the directory stands in for.
 type instrumented struct {
 	overlay string
 	dir     string
 	files   []string
 	probes  [][]rules.Probe
+	sources map[string]string
 }
 
 // invocation is one go test command: packages run whole, or one package's
@@ -218,7 +223,7 @@ func (this *TestSuite) Language() string {
 //   - Each Go module's files are instrumented once per run and built in
 //     through -overlay, so the working tree is never touched; see
 //     instrument. A run whose instrumented build fails runs again plainly
-//     with -coverprofile, measuring lines only.
+//     with -coverprofile, measuring lines only, and reports why.
 //   - Tests that fail are not an error: they are outcomes.
 //
 // Parameters:
@@ -234,6 +239,9 @@ func (this *TestSuite) Language() string {
 //
 // Errors:
 //   - ErrGoTest: go test exited without running anything.
+//   - ErrNotInstrumented: a Go module could not be instrumented, or only its
+//     instrumented build failed, so its tests ran without reach, decisions
+//     and boundaries; the error holds why, such as the build's output.
 func (this *TestSuite) Run(ctx context.Context, root string, requests []app.TestRequest, report func(app.TestOutcome)) (coverage app.RunCoverage, err error) {
 	_, roots, err := goFiles(root, false)
 	if err != nil {
@@ -252,16 +260,29 @@ func (this *TestSuite) Run(ctx context.Context, root string, requests []app.Test
 	}()
 
 	var failures []string
+	var unmeasured []error
+	note := func(err error) {
+		if !slices.ContainsFunc(unmeasured, func(other error) bool { return other.Error() == err.Error() }) {
+			unmeasured = append(unmeasured, err)
+		}
+	}
+
 	for _, each := range plan(roots, requests) {
 		if ctx.Err() != nil {
 			break
 		}
 
 		if _, ok := modules[each.dir]; !ok {
-			modules[each.dir], _ = this.instrumentModule(root, roots, roots.owner(each.dir))
+			var err error
+			if modules[each.dir], err = this.instrumentModule(root, roots, roots.owner(each.dir)); err != nil {
+				note(fmt.Errorf("%w: %w", ErrNotInstrumented, err))
+			}
 		}
 
-		if err := this.invoke(ctx, root, roots, each, report, lines, modules[each.dir], &coverage); err != nil {
+		switch err := this.invoke(ctx, root, roots, each, report, lines, modules[each.dir], &coverage); {
+		case errors.Is(err, ErrNotInstrumented):
+			note(err)
+		case err != nil:
 			failures = append(failures, err.Error())
 		}
 	}
@@ -283,10 +304,10 @@ func (this *TestSuite) Run(ctx context.Context, root string, requests []app.Test
 	}
 
 	if len(failures) > 0 {
-		return coverage, fmt.Errorf("%w: %s", ErrGoTest, strings.Join(failures, "; "))
+		unmeasured = append([]error{fmt.Errorf("%w: %s", ErrGoTest, strings.Join(failures, "; "))}, unmeasured...)
 	}
 
-	return coverage, nil
+	return coverage, errors.Join(unmeasured...)
 }
 
 // instrumentModule instruments every file of a Go module into a temporary
@@ -317,7 +338,7 @@ func (this *TestSuite) instrumentModule(root string, roots moduleRoots, module m
 		return nil, err
 	}
 
-	result = &instrumented{dir: dir}
+	result = &instrumented{dir: dir, sources: map[string]string{}}
 	defer func() {
 		if err != nil {
 			_ = os.RemoveAll(dir)
@@ -360,6 +381,7 @@ func (this *TestSuite) instrumentModule(root string, roots moduleRoots, module m
 		}
 
 		replace[filepath.Join(base, filepath.FromSlash(file))] = target
+		result.sources[target] = file
 		return nil
 	}
 
@@ -504,10 +526,23 @@ func (this *instrumented) read(out string, dirs map[string]bool, lines map[strin
 	}
 }
 
+// blame names, in a build's output, the files of the tree in place of the
+// instrumented files that stood in for them, which keep their lines.
+func (this *instrumented) blame(output string) string {
+	for target, file := range this.sources {
+		output = strings.ReplaceAll(output, target, file)
+	}
+
+	return strings.TrimSpace(output)
+}
+
 // invoke runs one go test, reporting its events and adding what it covered
 // to lines and coverage: instrumented when cover is not nil and its build
-// succeeds, and plainly with a coverage profile otherwise.
+// succeeds, and plainly with a coverage profile otherwise. When only the
+// instrumented build fails, the fault is the instrumenter's, so the error
+// is ErrNotInstrumented with the build's output.
 func (this *TestSuite) invoke(ctx context.Context, root string, roots moduleRoots, each invocation, report func(app.TestOutcome), lines map[string]map[int]bool, cover *instrumented, coverage *app.RunCoverage) error {
+	var failed followed
 	if cover != nil {
 		out, err := os.MkdirTemp("", "treaty-cover-*")
 		if err != nil {
@@ -521,6 +556,8 @@ func (this *TestSuite) invoke(ctx context.Context, root string, roots moduleRoot
 			cover.read(out, result.dirs, lines, coverage)
 			return nil
 		}
+
+		failed = result
 	}
 
 	profile, err := os.CreateTemp("", "treaty-cover-*.out")
@@ -530,8 +567,12 @@ func (this *TestSuite) invoke(ctx context.Context, root string, roots moduleRoot
 
 	_ = profile.Close()
 	defer func() { _ = os.Remove(profile.Name()) }()
-	_, err = this.goTest(ctx, root, roots, each, []string{"test", "-json", "-coverprofile=" + profile.Name()}, report, nil)
+	plain, err := this.goTest(ctx, root, roots, each, []string{"test", "-json", "-coverprofile=" + profile.Name()}, report, nil)
 	readProfile(profile.Name(), roots, lines)
+	if err == nil && failed.buildFailed && !plain.buildFailed && ctx.Err() == nil {
+		return fmt.Errorf("%w: the instrumented build failed:\n%s", ErrNotInstrumented, cover.blame(failed.buildOutput))
+	}
+
 	return err
 }
 
@@ -572,6 +613,10 @@ func (this *TestSuite) goTest(ctx context.Context, root string, roots moduleRoot
 
 	result = follow(stdout, roots, report)
 	waitErr := command.Wait()
+	if result.buildFailed && result.buildOutput == "" {
+		result.buildOutput = stderr.String()
+	}
+
 	if waitErr != nil && len(result.dirs) == 0 && ctx.Err() == nil {
 		message := strings.TrimSpace(stderr.String())
 		if message == "" {
@@ -634,6 +679,7 @@ func blockLines(span string) (start, end int, ok bool) {
 func follow(stdout io.Reader, roots moduleRoots, report func(app.TestOutcome)) (result followed) {
 	result.dirs = map[string]bool{}
 	outputs := map[string]*strings.Builder{}
+	var build strings.Builder
 	write := func(key, text string) {
 		if outputs[key] == nil {
 			outputs[key] = &strings.Builder{}
@@ -673,8 +719,13 @@ func follow(stdout io.Reader, roots moduleRoots, report func(app.TestOutcome)) (
 		}
 
 		result.dirs[dir] = true
-		if current.Action == "build-fail" {
+		switch current.Action {
+		case "build-fail":
 			result.buildFailed = true
+		case "build-output":
+			if build.Len() < maxOutput {
+				build.WriteString(current.Output)
+			}
 		}
 
 		module := graph.ModuleID("go", dir)
@@ -689,6 +740,7 @@ func follow(stdout io.Reader, roots moduleRoots, report func(app.TestOutcome)) (
 		}
 	}
 
+	result.buildOutput = build.String()
 	return result
 }
 
