@@ -66,13 +66,13 @@ macOS and Linux, on Intel and ARM, with SHA-256 checksums.
 latest into `~/.local/bin`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/smarty/treaty/master/scripts/install.sh | sh -s v0.4.0
+curl -fsSL https://raw.githubusercontent.com/smarty/treaty/master/scripts/install.sh | sh -s v0.5.0
 ```
 
 Or put `treaty` anywhere on your `PATH` yourself:
 
 ```sh
-version=v0.4.0 os=darwin arch=arm64   # or linux, and amd64
+version=v0.5.0 os=darwin arch=arm64   # or linux, and amd64
 curl -fsSLO "https://github.com/smarty/treaty/releases/download/$version/treaty_${version}_${os}_${arch}.tar.gz"
 tar -xzf "treaty_${version}_${os}_${arch}.tar.gz"
 mv "treaty_${version}_${os}_${arch}/treaty" /usr/local/bin/
@@ -86,13 +86,6 @@ Or build it with Go 1.27 or later:
 
 ```sh
 go install github.com/smarty/treaty/cmd/treaty@latest
-```
-
-The `snowflake` architecture is newer than v0.4.0. Until the next release,
-build Treaty from source to use it:
-
-```sh
-go install github.com/smarty/treaty/cmd/treaty@master
 ```
 
 `treaty version` prints the version you have.
@@ -441,11 +434,8 @@ report on the pull request and keeps the map of the change. On GitHub:
 - uses: actions/checkout@v7
   with:
     fetch-depth: 0
-- uses: smarty/treaty@v0.4.0
+- uses: smarty/treaty@v0.5.0
 ```
-
-A `snowflake` needs a Treaty newer than v0.4.0: until the next release, use
-`smarty/treaty@master` with `version: source`.
 
 On Bitbucket Pipelines it publishes a Code Insights report, with no token
 needed. [ci.md](ci.md) has both setups, and what to do when a clone is too

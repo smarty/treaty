@@ -344,9 +344,7 @@ treaty.yaml: invalid architecture: the stars do not fit the code: star internal/
 treaty.yaml: invalid architecture: the stars do not fit the code: assemblers entry internal/stuff of star . holds no package of its own, only internal/stuff/a and internal/stuff/b below it; name each package, so a new one stays a spoke until treaty.yaml names it
 ```
 
-The snowflake is newer than Treaty v0.4.0. Until the next release, build
-Treaty from source (`go install github.com/smarty/treaty/cmd/treaty@master`),
-or run the GitHub action with `version: source` (see [ci.md](ci.md)).
+The snowflake needs Treaty v0.5.0 or later.
 
 ### Prior art
 

@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # the merge base needs the history
-      - uses: smarty/treaty@v0.4.0
+      - uses: smarty/treaty@v0.5.0
 ```
 
 The action installs the release it is pinned to, checks it against the
@@ -40,22 +40,12 @@ artifact, and fails the job when the check fails. Its inputs:
 
 | Input | Default | Does |
 | --- | --- | --- |
-| `version` | The release the action is pinned to | Another release to run, such as `v0.4.0`; `source` builds the action's own source with Go |
+| `version` | The release the action is pinned to | Another release to run, such as `v0.5.0`; `source` builds the action's own source with Go |
 | `target` | The pull request's base branch | The branch the pull request merges into |
 | `working-directory` | `.` | The directory holding `treaty.yaml`, for a repository that keeps it below the root |
 | `map` | `true` | Keep the map as the `treaty-map` artifact |
 
 Its output `result` is `pass` or `fail`.
-
-The `snowflake` architecture is newer than v0.4.0. Until the next release,
-run the action from `master` with `version: source`, which builds it with Go,
-so set Go up first (for example with `actions/setup-go`):
-
-```yaml
-      - uses: smarty/treaty@master
-        with:
-          version: source
-```
 
 GitHub checks out a pull request merged into its base branch, so the check
 sees what the base branch would get. GitHub shows at most ten error and ten
@@ -77,7 +67,7 @@ pipelines:
           name: Treaty
           script:
             - git fetch origin "+refs/heads/$BITBUCKET_PR_DESTINATION_BRANCH:refs/remotes/origin/$BITBUCKET_PR_DESTINATION_BRANCH"
-            - curl -fsSL https://raw.githubusercontent.com/smarty/treaty/v0.4.0/scripts/install.sh | sh -s v0.4.0 /usr/local/bin
+            - curl -fsSL https://raw.githubusercontent.com/smarty/treaty/v0.5.0/scripts/install.sh | sh -s v0.5.0 /usr/local/bin
             - treaty ci
           artifacts:
             - .treaty/out/map.html
@@ -91,17 +81,13 @@ lines. Inside a pipeline, Bitbucket's own proxy authorizes the report, so no
 token or app password is needed. A new build of the same commit replaces the
 report.
 
-For a `snowflake`, which needs a Treaty newer than v0.4.0, replace the
-`curl` line with `go install github.com/smarty/treaty/cmd/treaty@master` and
-run `$(go env GOPATH)/bin/treaty ci` until the next release.
-
 ## Anywhere else
 
 `treaty ci` works in any CI, and on your own machine, where it publishes
 nothing and prints the summary:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/smarty/treaty/v0.4.0/scripts/install.sh | sh -s v0.4.0 /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/smarty/treaty/v0.5.0/scripts/install.sh | sh -s v0.5.0 /usr/local/bin
 treaty ci --target main
 ```
 
