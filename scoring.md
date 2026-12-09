@@ -110,7 +110,7 @@ Treaty instruments code itself rather than relying on each language's coverage t
 - Tests that call `t.Parallel()` run together, which blurs attribution. Treaty marks counters it cannot attribute to a single test as shared, and can run with parallelism off when a contract's measures need exact attribution.
 - Counters are written to a file per test binary, and Treaty reads them after the run, as it reads cover profiles today.
 
-The Tests tab's `go test -coverprofile` runs are replaced by this instrumentation, and block coverage is drawn as the ring exactly as before. Like the Tests tab, it covers Go and C#. JavaScript, TypeScript and Python follow with the same counters once Treaty runs their tests.
+The Tests tab's `go test -coverprofile` runs are replaced by this instrumentation, and block coverage is drawn as the ring exactly as before. Like the Tests tab, it covers Go, C# and Python. JavaScript and TypeScript follow with the same counters once Treaty runs their tests.
 
 ## Measures
 
@@ -181,7 +181,7 @@ For each interface, a matrix of implementations by the shared suites run against
 
 1. **Examples**, static and cheap: it reuses the Tests tab's filter of tests by symbol. Built.
 2. **Error congruence**, purely structural, and it pays off sentinel-error discipline right away. Built.
-3. **Treaty's own instrumentation** for Go, replacing `go test -coverprofile`, and for C#, with counters attributed per test. Reach, decisions and boundaries depend on it. Built.
+3. **Treaty's own instrumentation** for Go, replacing `go test -coverprofile`, and for C# and Python, with counters attributed per test. Reach, decisions and boundaries depend on it. Built.
 4. **Contract-scoped reach**, then **decisions** and **boundaries**, all read from the same counters. Built.
 5. **Pseudo-tested detection**, the cheapest real evidence of sensitivity, and it maps to contracts one to one.
 6. **Port conformance**. Dropped on October 6, 2026: it assumes an architecture built on ports, and Treaty serves five.
@@ -215,6 +215,15 @@ Test files get one statement at the top of each `Test` and `Fuzz` function, `t.C
 - a boundary is a comparison with a `const` of a numeric or `char` type, named `Type.Name`, or `Name` in its own file; the value passes through a call that records where it fell, by `Comparer<T>.Default`, and returns it, so the comparison is unchanged.
 
 Expression-bodied members, switch expressions and the conditional operator count nothing. Test methods get `using var` starting their run at the top of the body; the rows of a theory or test case are one test, which fails when any row does. A run whose instrumented build fails runs again plainly, measuring nothing, and the map shows the build's errors.
+
+**Python instrumentation.** Treaty runs pytest once for every test asked for, with the interpreter of the active virtual environment, or of a `.venv` or `venv` directory at the root, or else `python3`. A plugin it loads with `-p` puts a finder first on `sys.meta_path` that serves rewritten copies of the tree's files as they are imported, compiled under the original's name, with no bytecode written, so the tree is never touched and tracebacks name its files. The finder asks the other finders where a module is, so editable installs are covered too. Only functions count, as only functions do in Go; module and class bodies run once on import. It counts what Go's does, with these differences:
+
+- Python allows no statement before a compound statement on its line, so a block that starts with one counts through it: the condition of an `if` or `while`, the iterable of a `for`, the first item of a `with` or the subject of a `match`; a `try` passes the count to its first statement, and a `def` or `class` to the next. A function's docstring stays its first statement;
+- blocks include `elif`, `else`, `except`, `finally` and each `case` of a `match`, and a suite on its header's line;
+- the conditions of `if`, `elif` and `while` count both outcomes, through a call that returns the value unchanged, so `and` and `or` still give an operand; a condition holding a conditional expression or a lambda at its top is not split into operands;
+- a boundary is a comparison with a module constant whose name is upper case and whose value is a number, named `NAME`, `alias.NAME` or as imported with `from`; the value passes through a call that records where it fell and returns it.
+
+Each test's run starts and ends with pytest's protocol for it, and a parametrized test's cases are its subtests, named by their ids. Outcomes stream to Treaty as the run goes. A file whose copy does not compile is imported as it is, and the map lists it. The whole of Python 3.13's standard library, 574 files, instruments and compiles.
 
 **Reach, decisions and boundaries** show under Tests run in a module's metrics and a contract's inspector, in the live map, with Before empty since runs measure the working tree. A contract's code is its body or its methods' bodies and every function they call within the module; only tests that use the contract count. For a module, only tests that use one of its top-level contracts count. Reach is blocks run of all blocks, decisions are outcomes reached of all outcomes, and boundaries are comparisons seen below, at and above of all comparisons with exported constants (at and one side for `==` and `!=`).
 

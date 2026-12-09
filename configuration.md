@@ -394,8 +394,8 @@ and `conftest.py` files and `tests` directories; and every file of a C# test
 project, one that references a test framework such as xUnit, NUnit, MSTest
 or TUnit, sets `IsTestProject`, uses `MSTest.Sdk`, or has a name ending in
 `.Tests`, `.UnitTests`, `.IntegrationTests` or `.FunctionalTests`. Keep tests within the rules
-by convention. Treaty reads Go and C# tests only to find which tests exercise which
-contracts, never as dependencies.
+by convention. Treaty reads Go, C# and Python tests only to find which tests exercise
+which contracts, never as dependencies.
 
 | Pattern | Matches |
 | --- | --- |

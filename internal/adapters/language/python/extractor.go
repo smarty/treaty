@@ -110,12 +110,25 @@ func NewExtractor() *Extractor {
 //   - result: the normalized graph, without layers.
 //   - err: a file could not be read.
 func (this *Extractor) Extract(root string) (result *graph.Graph, err error) {
-	found, err := walk(root)
+	read, err := extract(root, false)
+	return read.graph, err
+}
+
+// extraction is what extract reads: the graph and each file's parse.
+type extraction struct {
+	graph  *graph.Graph
+	states []*fileState
+}
+
+// extract reads root's Python files into one graph, with test files and
+// tests directories when tests is set.
+func extract(root string, tests bool) (read extraction, err error) {
+	found, err := walk(root, tests)
 	if err != nil {
-		return nil, err
+		return extraction{}, err
 	}
 
-	result = graph.New()
+	result := graph.New()
 	made := &aliases{graph: result, made: map[string]string{}}
 	var states []*fileState
 	imports := &resolver{byPath: map[string]*fileState{}, dirs: map[string]bool{}}
@@ -123,7 +136,7 @@ func (this *Extractor) Extract(root string) (result *graph.Graph, err error) {
 	for _, file := range found.files {
 		src, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
 		if err != nil {
-			return nil, err
+			return extraction{}, err
 		}
 
 		dir := path.Dir(file)
@@ -266,7 +279,7 @@ func (this *Extractor) Extract(root string) (result *graph.Graph, err error) {
 	}
 
 	result.Normalize()
-	return result, nil
+	return extraction{graph: result, states: states}, nil
 }
 
 // Source reads one file under root.
@@ -781,10 +794,12 @@ func projectName(root, manifest string) string {
 
 // skippedDir reports whether a directory holds tests, caches, dependencies
 // or build output rather than source.
-func skippedDir(current, name string) bool {
+func skippedDir(current, name string, tests bool) bool {
 	switch name {
-	case "__pycache__", "node_modules", "site-packages", "venv", "env", "build", "dist", "testdata", "tests", "test":
+	case "__pycache__", "node_modules", "site-packages", "venv", "env", "build", "dist", "testdata":
 		return true
+	case "tests", "test":
+		return !tests
 	}
 
 	if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".egg-info") {
@@ -797,7 +812,12 @@ func skippedDir(current, name string) bool {
 
 // isSource reports whether a file is Python source: not a stub or a test.
 func isSource(name string) bool {
-	return strings.HasSuffix(name, ".py") && !strings.HasPrefix(name, "test_") && !strings.HasSuffix(name, "_test.py") && name != "conftest.py"
+	return strings.HasSuffix(name, ".py") && !isTest(name)
+}
+
+// isTest reports whether a file holds tests or pytest's fixtures.
+func isTest(name string) bool {
+	return strings.HasPrefix(name, "test_") || strings.HasSuffix(name, "_test.py") || name == "conftest.py"
 }
 
 // sourceRoots lists where absolute imports start: the repository root, src
@@ -839,7 +859,7 @@ func sourceRoots(found tree, dirs map[string]bool, states []*fileState) []string
 
 // walk lists every Python source file under root, with the project
 // manifest of each directory that has one.
-func walk(root string) (result tree, err error) {
+func walk(root string, tests bool) (result tree, err error) {
 	result = tree{manifests: map[string]string{}}
 	err = filepath.WalkDir(root, func(current string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -849,7 +869,7 @@ func walk(root string) (result tree, err error) {
 		relative, _ := filepath.Rel(root, current)
 		relative = filepath.ToSlash(relative)
 		if entry.IsDir() {
-			if current != root && skippedDir(current, entry.Name()) {
+			if current != root && skippedDir(current, entry.Name(), tests) {
 				return filepath.SkipDir
 			}
 
@@ -863,7 +883,7 @@ func walk(root string) (result tree, err error) {
 			return nil
 		}
 
-		if isSource(entry.Name()) {
+		if isSource(entry.Name()) || tests && strings.HasSuffix(entry.Name(), ".py") && isTest(entry.Name()) {
 			result.files = append(result.files, relative)
 		}
 
