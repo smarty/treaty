@@ -74,7 +74,8 @@ function showCodeUnderTest(body, code, ids, title) {
   for (const file of code.files) body.appendChild(fileUnderTest(file));
 }
 // fileUnderTest draws one file: its shown spans of lines, the gaps between
-// them folded, every line with probes marked.
+// them folded, every line with probes marked. Each file scrolls sideways on
+// its own, so long lines can be read.
 function fileUnderTest(file) {
   const box = h("section", { class: "ut-file" });
   const head = h("div", { class: "ut-file-head" });
@@ -85,11 +86,13 @@ function fileUnderTest(file) {
   table.appendChild(rows);
   let last = 0;
   for (const [from, to] of file.ranges) {
-    if (last && from > last + 1) { const gap = h("tr", { class: "ut-gap" }), cell = h("td", { colspan: 4 }, `⋯ ${from - last - 1} line${from - last - 1 === 1 ? "" : "s"}`); gap.appendChild(cell); rows.appendChild(gap); }
+    if (last && from > last + 1) { const gap = h("tr", { class: "ut-gap" }), cell = h("td", { colspan: 4 }); cell.appendChild(h("span", {}, `⋯ ${from - last - 1} line${from - last - 1 === 1 ? "" : "s"}`)); gap.appendChild(cell); rows.appendChild(gap); }
     for (let n = from; n <= to; n++) rows.appendChild(lineUnderTest(n, text[n - 1] || "", byLine.get(n)));
     last = to;
   }
-  box.appendChild(table);
+  const scroll = h("div", { class: "ut-scroll" });
+  scroll.appendChild(table);
+  box.appendChild(scroll);
   return box;
 }
 function lineUnderTest(n, source, line) {
