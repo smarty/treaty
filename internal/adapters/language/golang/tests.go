@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/smarty/treaty/internal/app"
+	"github.com/smarty/treaty/internal/coverage"
 	"github.com/smarty/treaty/internal/graph"
 	"github.com/smarty/treaty/internal/rules"
 )
@@ -39,7 +40,7 @@ const (
 
 var (
 	ErrGoTest          = errors.New("go test failed")
-	ErrNotInstrumented = errors.New("reach, decisions and boundaries were not measured")
+	ErrNotInstrumented = coverage.ErrNotInstrumented
 
 	// exampleOutput finds the comment that makes go test check an example.
 	exampleOutput = regexp.MustCompile(`^\s*//\s*(Unordered output|Output):`)
@@ -194,7 +195,7 @@ func (this *TestSuite) Discover(root string, g *graph.Graph) (result []app.TestC
 		}
 
 		module := strings.TrimSuffix(each.symbol.Module, externalSuffix)
-		targets := reach(each.symbol.ID, uses, members, helpers)
+		targets := coverage.Reach(each.symbol.ID, uses, members, helpers)
 		if named := namedTarget(g, module, each.declaration.name); named != "" && !slices.Contains(targets, named) {
 			targets = append(targets, named)
 		}
@@ -233,8 +234,8 @@ func (this *TestSuite) Language() string {
 //   - report: receives every outcome.
 //
 // Returns:
-//   - coverage: the lines covered and missed, and what each test reached,
-//     by file.
+//   - run: the lines covered and missed, and what each test reached, by
+//     file.
 //   - err: go test could not run, such as when the go command is missing.
 //
 // Errors:
@@ -242,13 +243,13 @@ func (this *TestSuite) Language() string {
 //   - ErrNotInstrumented: a Go module could not be instrumented, or only its
 //     instrumented build failed, so its tests ran without reach, decisions
 //     and boundaries; the error holds why, such as the build's output.
-func (this *TestSuite) Run(ctx context.Context, root string, requests []app.TestRequest, report func(app.TestOutcome)) (coverage app.RunCoverage, err error) {
+func (this *TestSuite) Run(ctx context.Context, root string, requests []app.TestRequest, report func(app.TestOutcome)) (run app.RunCoverage, err error) {
 	_, roots, err := goFiles(root, false)
 	if err != nil {
 		return app.RunCoverage{}, err
 	}
 
-	coverage = app.RunCoverage{Probes: map[string][]rules.Probe{}, Hits: map[string]map[string][]int{}, Shared: map[string]bool{}}
+	run = app.RunCoverage{Probes: map[string][]rules.Probe{}, Hits: map[string]map[string][]int{}, Shared: map[string]bool{}}
 	lines := map[string]map[int]bool{}
 	modules := map[string]*instrumented{}
 	defer func() {
@@ -279,7 +280,7 @@ func (this *TestSuite) Run(ctx context.Context, root string, requests []app.Test
 			}
 		}
 
-		switch err := this.invoke(ctx, root, roots, each, report, lines, modules[each.dir], &coverage); {
+		switch err := this.invoke(ctx, root, roots, each, report, lines, modules[each.dir], &run); {
 		case errors.Is(err, ErrNotInstrumented):
 			note(err)
 		case err != nil:
@@ -287,27 +288,17 @@ func (this *TestSuite) Run(ctx context.Context, root string, requests []app.Test
 		}
 	}
 
-	coverage.Lines = map[string]app.LineCoverage{}
+	run.Lines = map[string]app.LineCoverage{}
 	for file, hits := range lines {
-		var each app.LineCoverage
-		for line, hit := range hits {
-			if hit {
-				each.Covered = append(each.Covered, line)
-			} else {
-				each.Uncovered = append(each.Uncovered, line)
-			}
-		}
-
-		slices.Sort(each.Covered)
-		slices.Sort(each.Uncovered)
-		coverage.Lines[file] = each
+		covered, uncovered := coverage.Split(hits)
+		run.Lines[file] = app.LineCoverage{Covered: covered, Uncovered: uncovered}
 	}
 
 	if len(failures) > 0 {
 		unmeasured = append([]error{fmt.Errorf("%w: %s", ErrGoTest, strings.Join(failures, "; "))}, unmeasured...)
 	}
 
-	return coverage, errors.Join(unmeasured...)
+	return run, errors.Join(unmeasured...)
 }
 
 // instrumentModule instruments every file of a Go module into a temporary
@@ -455,75 +446,17 @@ func (this *TestSuite) instrumentModule(root string, roots moduleRoots, module m
 // test's hits and whether it overlapped another, into coverage, and the
 // lines of the blocks any test reached, into lines. It reports the files of
 // the packages the run named and the files any test reached.
-func (this *instrumented) read(out string, dirs map[string]bool, lines map[string]map[int]bool, coverage *app.RunCoverage) {
+func (this *instrumented) read(out string, dirs map[string]bool, lines map[string]map[int]bool, run *app.RunCoverage) {
 	names, _ := filepath.Glob(filepath.Join(out, "*.jsonl"))
-	reached := map[int]map[int]bool{}
+	var records []coverage.Record
 	for _, name := range names {
-		data, err := os.ReadFile(name)
-		if err != nil {
-			continue
-		}
-
-		for line := range bytes.SplitSeq(data, []byte("\n")) {
-			var each struct {
-				Module string   `json:"m"`
-				Test   string   `json:"t"`
-				Shared bool     `json:"s"`
-				Hits   [][2]int `json:"h"`
-			}
-
-			if json.Unmarshal(line, &each) != nil {
-				continue
-			}
-
-			id := each.Module + "#" + each.Test
-			coverage.Shared[id] = coverage.Shared[id] || each.Shared
-			if coverage.Hits[id] == nil {
-				coverage.Hits[id] = map[string][]int{}
-			}
-
-			for _, hit := range each.Hits {
-				file, probe := hit[0], hit[1]
-				if file < 0 || file >= len(this.files) {
-					continue
-				}
-
-				if reached[file] == nil {
-					reached[file] = map[int]bool{}
-				}
-
-				reached[file][probe] = true
-				if path := this.files[file]; !slices.Contains(coverage.Hits[id][path], probe) {
-					coverage.Hits[id][path] = append(coverage.Hits[id][path], probe)
-				}
-			}
+		if data, err := os.ReadFile(name); err == nil {
+			records = append(records, coverage.ParseRecords(data)...)
 		}
 	}
 
-	for index, file := range this.files {
-		if !dirs[path.Dir(file)] && len(reached[index]) == 0 {
-			continue
-		}
-
-		coverage.Probes[file] = this.probes[index]
-		if lines[file] == nil {
-			lines[file] = map[int]bool{}
-		}
-
-		for probe, each := range this.probes[index] {
-			if each.Kind != rules.ProbeBlock {
-				continue
-			}
-
-			for _, line := range each.Lines {
-				if reached[index][probe] {
-					lines[file][line] = true
-				} else if _, seen := lines[file][line]; !seen {
-					lines[file][line] = false
-				}
-			}
-		}
-	}
+	include := func(file string) bool { return dirs[path.Dir(file)] }
+	coverage.Collect(records, this.files, this.probes, include, coverage.Run{Probes: run.Probes, Hits: run.Hits, Shared: run.Shared, Lines: lines})
 }
 
 // blame names, in a build's output, the files of the tree in place of the
@@ -541,7 +474,7 @@ func (this *instrumented) blame(output string) string {
 // succeeds, and plainly with a coverage profile otherwise. When only the
 // instrumented build fails, the fault is the instrumenter's, so the error
 // is ErrNotInstrumented with the build's output.
-func (this *TestSuite) invoke(ctx context.Context, root string, roots moduleRoots, each invocation, report func(app.TestOutcome), lines map[string]map[int]bool, cover *instrumented, coverage *app.RunCoverage) error {
+func (this *TestSuite) invoke(ctx context.Context, root string, roots moduleRoots, each invocation, report func(app.TestOutcome), lines map[string]map[int]bool, cover *instrumented, run *app.RunCoverage) error {
 	var failed followed
 	if cover != nil {
 		out, err := os.MkdirTemp("", "treaty-cover-*")
@@ -553,7 +486,7 @@ func (this *TestSuite) invoke(ctx context.Context, root string, roots moduleRoot
 		args := []string{"test", "-json", "-count=1", "-vet=off", "-overlay=" + cover.overlay}
 		result, err := this.goTest(ctx, root, roots, each, args, report, []string{"TREATY_COVER_DIR=" + out})
 		if err == nil && !result.buildFailed {
-			cover.read(out, result.dirs, lines, coverage)
+			cover.read(out, result.dirs, lines, run)
 			return nil
 		}
 
@@ -795,18 +728,7 @@ func namedTarget(g *graph.Graph, module, name string) string {
 		}
 	}
 
-	if rest == "" {
-		return ""
-	}
-
-	for _, symbol := range g.SymbolsIn(module) {
-		dotted := strings.ReplaceAll(symbol.Name, ".", "_")
-		if symbol.Name == rest || dotted == rest || strings.ReplaceAll(symbol.Name, ".", "") == rest {
-			return symbol.ID
-		}
-	}
-
-	return ""
+	return coverage.Named(g.SymbolsIn(module), rest)
 }
 
 // packageArgument names a package directory for go test run in its Go
@@ -856,32 +778,6 @@ func plan(roots moduleRoots, requests []app.TestRequest) (result []invocation) {
 
 		if len(tops) > 0 {
 			result = append(result, invocation{dir: owner.dir, packages: []string{target}, run: "^(" + strings.Join(tops, "|") + ")$"})
-		}
-	}
-
-	return result
-}
-
-// reach collects the symbols outside test files a test uses, following
-// helpers in test files and, from a test file's type, its methods.
-func reach(start string, uses, members map[string][]string, helpers map[string]bool) (result []string) {
-	seen := map[string]bool{start: true}
-	queue := []string{start}
-	for len(queue) > 0 {
-		current := queue[0]
-		queue = queue[1:]
-		next := append(slices.Clone(uses[current]), members[current]...)
-		for _, target := range next {
-			if seen[target] {
-				continue
-			}
-
-			seen[target] = true
-			if helpers[target] {
-				queue = append(queue, target)
-			} else {
-				result = append(result, target)
-			}
 		}
 	}
 

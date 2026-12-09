@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
+	"github.com/smarty/treaty/internal/coverage"
 	"github.com/smarty/treaty/internal/rules"
 )
 
@@ -153,60 +153,15 @@ type instrumenter struct {
 	tokens    []token
 	file      int
 	constants map[string]string
-	probes    []rules.Probe
-	edits     []edit
-	lines     map[int]int
-}
-
-// edit inserts text at a byte offset, or replaces the bytes up to end when
-// end is past at. Of the edits at one offset, closers come first, innermost
-// first, then openers, outermost first.
-type edit struct {
-	at     int
-	end    int
-	text   string
-	closer bool
-	depth  int
-}
-
-// apply makes every edit to the source.
-func (this *instrumenter) apply() []byte {
-	slices.SortStableFunc(this.edits, func(a, b edit) int {
-		switch {
-		case a.at != b.at:
-			return a.at - b.at
-		case a.closer != b.closer:
-			if a.closer {
-				return -1
-			}
-
-			return 1
-		case a.closer:
-			return b.depth - a.depth
-		default:
-			return a.depth - b.depth
-		}
-	})
-
-	var result []byte
-	last := 0
-	for _, each := range this.edits {
-		if each.at < last {
-			continue
-		}
-
-		result = append(append(result, this.src[last:each.at]...), each.text...)
-		last = max(each.at, each.end)
-	}
-
-	return append(result, this.src[last:]...)
+	probes    coverage.Probes
+	edits     []coverage.Edit
 }
 
 // block instruments the block whose opening brace is tokens[open] and
 // returns the index of its closing brace.
 func (this *instrumenter) block(open int) int {
-	probe := this.probe(rules.Probe{Kind: rules.ProbeBlock, Line: this.tokens[open].line})
-	this.edits = append(this.edits, edit{at: this.tokens[open].end, text: fmt.Sprintf("_tc.H(%d, %d);", this.file, probe)})
+	probe := this.probes.Block(this.tokens[open].line)
+	this.edits = append(this.edits, coverage.Edit{At: this.tokens[open].end, Text: fmt.Sprintf("_tc.H(%d, %d);", this.file, probe)})
 	return this.statements(open+1, probe, false)
 }
 
@@ -280,32 +235,18 @@ func (this *instrumenter) boundary(start, end int) {
 		column, endColumn = 0, 0
 	}
 
-	first := this.probe(rules.Probe{Kind: rules.ProbeBelow, Line: line, Constant: constant, Equality: equality, Column: column, EndColumn: endColumn})
-	this.probe(rules.Probe{Kind: rules.ProbeAt, Line: line, Group: first, Constant: constant, Equality: equality, Column: column, EndColumn: endColumn})
-	this.probe(rules.Probe{Kind: rules.ProbeAbove, Line: line, Group: first, Constant: constant, Equality: equality, Column: column, EndColumn: endColumn})
-	this.probes[first].Group = first
+	first := this.probes.Boundary(line, constant, equality, column, endColumn)
 	this.edits = append(this.edits,
-		edit{at: this.tokens[start].start, text: fmt.Sprintf("_tc.%s(%d, %d, ", call, this.file, first), depth: 2},
-		edit{at: this.tokens[op].start, end: this.tokens[op].end, text: ","},
-		edit{at: this.tokens[end-1].end, text: ") " + text + " 0", closer: true, depth: 2})
+		coverage.Edit{At: this.tokens[start].start, Text: fmt.Sprintf("_tc.%s(%d, %d, ", call, this.file, first), Depth: 2},
+		coverage.Edit{At: this.tokens[op].start, End: this.tokens[op].end, Text: ","},
+		coverage.Edit{At: this.tokens[end-1].end, Text: ") " + text + " 0", Closer: true, Depth: 2})
 }
 
 // columns spans tokens[start:end] on the line it starts on, in characters
 // from 1: where it starts, and where it ends, or 0 when it ends on a later
 // line.
 func (this *instrumenter) columns(start, end int) (column, endColumn int) {
-	from := this.tokens[start].start
-	lineStart := from
-	for lineStart > 0 && this.src[lineStart-1] != '\n' {
-		lineStart--
-	}
-
-	column = utf8.RuneCount(this.src[lineStart:from]) + 1
-	if last := this.tokens[end-1]; last.line == this.tokens[start].line {
-		endColumn = column + utf8.RuneCount(this.src[from:last.end])
-	}
-
-	return column, endColumn
+	return coverage.Columns(this.src, this.tokens[start].start, this.tokens[end-1].end, this.tokens[end-1].line == this.tokens[start].line)
 }
 
 // condition counts a condition's outcomes, its operands' outcomes when it
@@ -318,24 +259,20 @@ func (this *instrumenter) condition(start, end int) {
 
 	line := this.tokens[start].line
 	column, endColumn := this.columns(start, end)
-	group := this.probe(rules.Probe{Kind: rules.ProbeTrue, Line: line, Column: column, EndColumn: endColumn})
-	this.probe(rules.Probe{Kind: rules.ProbeFalse, Line: line, Group: group, Column: column, EndColumn: endColumn})
-	this.probes[group].Group = group
+	group := this.probes.Decision(line, column, endColumn, false)
 	this.edits = append(this.edits,
-		edit{at: this.tokens[start].start, text: fmt.Sprintf("_tc.D(%d, %d, ", this.file, group)},
-		edit{at: this.tokens[end-1].end, text: ")", closer: true})
+		coverage.Edit{At: this.tokens[start].start, Text: fmt.Sprintf("_tc.D(%d, %d, ", this.file, group)},
+		coverage.Edit{At: this.tokens[end-1].end, Text: ")", Closer: true})
 
 	operands := this.operands(start, end)
 	for _, operand := range operands {
 		if len(operands) > 1 {
 			line := this.tokens[operand[0]].line
 			column, endColumn := this.columns(operand[0], operand[1])
-			first := this.probe(rules.Probe{Kind: rules.ProbeTrue, Line: line, Operand: true, Column: column, EndColumn: endColumn})
-			this.probe(rules.Probe{Kind: rules.ProbeFalse, Line: line, Operand: true, Group: first, Column: column, EndColumn: endColumn})
-			this.probes[first].Group = first
+			first := this.probes.Decision(line, column, endColumn, true)
 			this.edits = append(this.edits,
-				edit{at: this.tokens[operand[0]].start, text: fmt.Sprintf("_tc.D(%d, %d, (", this.file, first), depth: 1},
-				edit{at: this.tokens[operand[1]-1].end, text: "))", closer: true, depth: 1})
+				coverage.Edit{At: this.tokens[operand[0]].start, Text: fmt.Sprintf("_tc.D(%d, %d, (", this.file, first), Depth: 1},
+				coverage.Edit{At: this.tokens[operand[1]-1].end, Text: "))", Closer: true, Depth: 1})
 		}
 
 		this.boundary(operand[0], operand[1])
@@ -542,12 +479,6 @@ func (this *instrumenter) operands(start, end int) (result [][2]int) {
 	return append(result, [2]int{from, end})
 }
 
-// probe adds a probe and returns its index.
-func (this *instrumenter) probe(probe rules.Probe) int {
-	this.probes = append(this.probes, probe)
-	return len(this.probes) - 1
-}
-
 // simple skips a statement that holds no block of its own, instrumenting
 // function literals in it, and returns the index of the token that ends it.
 func (this *instrumenter) simple(at int) int {
@@ -597,14 +528,12 @@ func (this *instrumenter) statements(at, block int, clause bool) int {
 
 		if branched {
 			branched = false
-			block = this.probe(rules.Probe{Kind: rules.ProbeBlock, Line: current.line})
-			this.edits = append(this.edits, edit{at: current.start, text: fmt.Sprintf("_tc.H(%d, %d); ", this.file, block)})
-			this.lines[current.line] = block
+			block = this.probes.Block(current.line)
+			this.edits = append(this.edits, coverage.Edit{At: current.start, Text: fmt.Sprintf("_tc.H(%d, %d); ", this.file, block)})
+			this.probes.Claim(current.line, block, true)
 		}
 
-		if _, ok := this.lines[current.line]; !ok {
-			this.lines[current.line] = block
-		}
+		this.probes.Claim(current.line, block, false)
 
 		switch {
 		case current.kind == tokenIdent && !isKeyword(current.text) && index+1 < len(this.tokens) && this.tokens[index+1].is(":"):
@@ -666,8 +595,8 @@ func (this *instrumenter) switchStatement(at int) int {
 			return colon
 		}
 
-		probe := this.probe(rules.Probe{Kind: rules.ProbeBlock, Line: current.line})
-		this.edits = append(this.edits, edit{at: this.tokens[colon].end, text: fmt.Sprintf("_tc.H(%d, %d);", this.file, probe)})
+		probe := this.probes.Block(current.line)
+		this.edits = append(this.edits, coverage.Edit{At: this.tokens[colon].end, Text: fmt.Sprintf("_tc.H(%d, %d);", this.file, probe)})
 		index = this.statements(colon+1, probe, true)
 	}
 
@@ -769,7 +698,7 @@ func (this *instrumenter) variable(start, end int) bool {
 //   - result: the rewritten source.
 //   - probes: what it counts, by counter index.
 func instrument(src []byte, file int, importPath string, constants map[string]string) (result []byte, probes []rules.Probe) {
-	this := &instrumenter{src: src, tokens: lex(src), file: file, constants: constants, lines: map[int]int{}}
+	this := &instrumenter{src: src, tokens: lex(src), file: file, constants: constants}
 	if len(this.tokens) < 2 || !this.tokens[0].is("package") {
 		return src, nil
 	}
@@ -780,17 +709,9 @@ func instrument(src []byte, file int, importPath string, constants map[string]st
 		}
 	}
 
-	for line, block := range this.lines {
-		this.probes[block].Lines = append(this.probes[block].Lines, line)
-	}
-
-	for index := range this.probes {
-		slices.Sort(this.probes[index].Lines)
-	}
-
 	header := fmt.Sprintf("; import _tc %q", importPath)
-	this.edits = append(this.edits, edit{at: this.tokens[1].end, text: header}, edit{at: len(src), text: "\nvar _ = _tc.H\n"})
-	return this.apply(), this.probes
+	this.edits = append(this.edits, coverage.Edit{At: this.tokens[1].end, Text: header}, coverage.Edit{At: len(src), Text: "\nvar _ = _tc.H\n"})
+	return coverage.Apply(src, this.edits), this.probes.List()
 }
 
 // instrumentTests rewrites a test file so each Test, Fuzz and Example
@@ -829,9 +750,9 @@ func instrumentTests(src []byte, module, importPath string) (result []byte, chan
 			parameter := this.tokens[index+3]
 			switch {
 			case strings.HasPrefix(name, "Example") && this.tokens[index+3].is(")"):
-				this.edits = append(this.edits, edit{at: this.tokens[open].end, text: "defer " + call + "();"})
+				this.edits = append(this.edits, coverage.Edit{At: this.tokens[open].end, Text: "defer " + call + "();"})
 			case this.testing(index+3, name) && parameter.text != "_":
-				this.edits = append(this.edits, edit{at: this.tokens[open].end, text: parameter.text + ".Cleanup(" + call + ");"})
+				this.edits = append(this.edits, coverage.Edit{At: this.tokens[open].end, Text: parameter.text + ".Cleanup(" + call + ");"})
 			default:
 				continue
 			}
@@ -844,6 +765,6 @@ func instrumentTests(src []byte, module, importPath string) (result []byte, chan
 		return src, false
 	}
 
-	this.edits = append(this.edits, edit{at: this.tokens[1].end, text: fmt.Sprintf("; import _tc %q", importPath)})
-	return this.apply(), true
+	this.edits = append(this.edits, coverage.Edit{At: this.tokens[1].end, Text: fmt.Sprintf("; import _tc %q", importPath)})
+	return coverage.Apply(src, this.edits), true
 }

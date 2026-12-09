@@ -2,7 +2,7 @@ version: 1
 architecture: hexagonal
 layers:
   composition: ["cmd/**"]
-  domain:      ["internal/graph/**", "internal/rules/**", "internal/autopen/**"]
+  domain:      ["internal/graph/**", "internal/rules/**", "internal/autopen/**", "internal/coverage/**"]
   application: ["internal/app/**"]
   adapter:
     driving:   ["internal/adapters/cli/**", "internal/adapters/mcp/**", "internal/adapters/web/**"]
