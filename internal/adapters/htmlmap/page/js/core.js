@@ -56,6 +56,15 @@ function ingest(data) {
 }
 const NS = "http://www.w3.org/2000/svg";
 const ICON_GROWTH = 0.4;
+// Lettering grows on screen by zoom^TEXT_GROWTH as the map is zoomed in, up to
+// LABEL_MAX_PX, so names stay readable beside the larger shapes without
+// crowding each other. Zero is a fixed size; one grows with the geometry.
+const TEXT_GROWTH = 0.35;
+const LABEL_MAX_PX = 28;
+// A shape wider than this on screen is too large to glow.
+const GLOW_MAX_PX = 4000;
+// The map counts as zooming until this long after the last step.
+const ZOOM_IDLE_MS = 150;
 const inherits = kind => kind === "implements" || kind === "embeds";
 const HIT_SLOP = 12;
 // A press held this long without moving picks a module up.
@@ -95,8 +104,10 @@ function applyView() {
   // fitted view however large the map is; icons stay tied to the geometry.
   const rect = svg.getBoundingClientRect(), fitted = Math.min(rect.width / home().w, rect.height / home().h) || 1;
   const boost = Math.max(1, LABEL_MIN_PX / (10 * fitted));
+  // A label's height on screen: its fitted size, grown with the zoom to a limit.
+  const basePx = 10 * fitted * boost, labelPx = Math.min(basePx * Math.pow(Math.max(1, 1 / k), TEXT_GROWTH), Math.max(basePx, LABEL_MAX_PX));
   for (const node of svg.querySelectorAll("[data-ax]")) {
-    const scale = (node.dataset.cap ? Math.min(partial, 1) : partial) * (node.dataset.text ? boost : 1);
+    const scale = node.dataset.text ? labelPx / (10 * fitted) * (node.dataset.cap ? Math.min(k, 1) : k) : node.dataset.cap ? Math.min(partial, 1) : partial;
     node.setAttribute("transform", `translate(${node.dataset.ax} ${node.dataset.ay}) scale(${scale})`);
   }
 
@@ -109,6 +120,10 @@ function sizeGlows() {
   for (const node of document.querySelectorAll("#map .selected-glow, #map .pointed-glow, #map .glow")) {
     const m = node.getScreenCTM && node.getScreenCTM();
     if (m) node.style.setProperty("--u", (1 / (Math.hypot(m.a, m.b) || 1)).toFixed(4));
+    // A glow on a shape far larger than the screen costs a frame to draw and
+    // shows nothing, so it is left off.
+    const box = node.getBoundingClientRect();
+    node.classList.toggle("glow-off", box.width > GLOW_MAX_PX || box.height > GLOW_MAX_PX);
   }
 }
 // anchored draws children around (0, 0) and scales them by only part of the
@@ -126,11 +141,23 @@ function toMap(clientX, clientY) {
 function zoom(factor, center) {
   if (!D) return;
   const v = state.view, limit = home().w;
-  const w = Math.min(limit * 3, Math.max(limit * 0.05, v.w * factor)), scale = w / v.w;
+  // Zooming in has no limit worth naming; the floor only keeps the view's
+  // numbers from collapsing to zero.
+  const w = Math.min(limit * 3, Math.max(limit * 1e-12, v.w * factor)), scale = w / v.w;
   const c = center || { x: v.x + v.w / 2, y: v.y + v.h / 2 };
   state.view = { x: c.x - (c.x - v.x) * scale, y: c.y - (c.y - v.y) * scale, w, h: v.h * scale };
-  applyView();
+  // A fast wheel sends many events a frame. The viewBox moves with each, so
+  // the next event finds the pointer's place on the map, and the rest of the
+  // map is drawn once for all of them.
+  document.getElementById("map").setAttribute("viewBox", `${state.view.x} ${state.view.y} ${state.view.w} ${state.view.h}`);
+  // The glows are filters, redrawn at every step of a zoom, so they wait for
+  // the zoom to stop.
+  const map = document.getElementById("map");
+  map.classList.add("zooming");
+  clearTimeout(zoomIdle); zoomIdle = setTimeout(() => map.classList.remove("zooming"), ZOOM_IDLE_MS);
+  if (!zoomFrame) zoomFrame = requestAnimationFrame(() => { zoomFrame = 0; applyView(); });
 }
+let zoomFrame = 0, zoomIdle = 0;
 
 function el(tag, attrs = {}, parent) {
   const node = document.createElementNS(NS, tag);
