@@ -255,18 +255,25 @@ function showTests() {
   for (const text of [testState.error, report.error]) if (text) box.appendChild(h("p", { class: "tests-error" }, text));
   if (scope.header) scope.header(box);
   if (!scope.all) box.appendChild(h("h2", {}, `Tests for ${scope.title}`));
-  if (!visible.length) return note(scope.all ? "No tests found. Treaty runs Go tests, the Test, Fuzz and Example functions of _test.go files; C# tests, the xUnit, NUnit and MSTest methods of test projects; and Python tests, with pytest." : `No test uses ${scope.title}.`);
+  if (!visible.length) return note(scope.all ? "No tests found. Treaty runs Go tests, the Test, Fuzz and Example functions of _test.go files; C# tests, the xUnit, NUnit and MSTest methods of test projects; Python tests, with pytest; and JavaScript and TypeScript tests in .test. and .spec. files and __tests__ directories, with Vitest, Jest or node:test." : `No test uses ${scope.title}.`);
   box.appendChild(testTree(visible, !scope.all));
 }
 // testFileFor reports whether a test file is named for a source file:
 // foo_test.go beside foo.go; FooTests.cs or FooTest.cs, in a test project
-// anywhere, for Foo.cs; and test_foo.py or foo_test.py, anywhere, for
-// foo.py.
+// anywhere, for Foo.cs; test_foo.py or foo_test.py, anywhere, for foo.py;
+// and foo.test.ts or foo.spec.ts beside foo.ts, or either or foo.ts in a
+// __tests__ directory beside it, in any script extension.
 function testFileFor(file, test) {
   if (!test) return false;
   const name = file.split("/").pop(), stem = name.replace(/\.[^.]+$/, ""), testName = test.split("/").pop();
   if (name.endsWith(".cs")) return testName === stem + "Tests.cs" || testName === stem + "Test.cs";
   if (name.endsWith(".py")) return testName === "test_" + name || testName === stem + "_test.py";
+  if (/\.[cm]?[jt]sx?$/.test(name)) {
+    const dir = file.slice(0, file.length - name.length), testDir = test.slice(0, test.length - testName.length);
+    const testStem = testName.replace(/\.[^.]+$/, ""), plain = testStem.replace(/\.(test|spec)$/, "");
+    if (plain !== stem) return false;
+    return testDir === dir ? testStem !== plain : testDir === dir + "__tests__/";
+  }
   return test === file.replace(/(\.[^./]+)$/, "_test$1");
 }
 // testTree lays the tests out like a file tree: directories, then each

@@ -110,7 +110,7 @@ Treaty instruments code itself rather than relying on each language's coverage t
 - Tests that call `t.Parallel()` run together, which blurs attribution. Treaty marks counters it cannot attribute to a single test as shared, and can run with parallelism off when a contract's measures need exact attribution.
 - Counters are written to a file per test binary, and Treaty reads them after the run, as it reads cover profiles today.
 
-The Tests tab's `go test -coverprofile` runs are replaced by this instrumentation, and block coverage is drawn as the ring exactly as before. Like the Tests tab, it covers Go, C# and Python. JavaScript and TypeScript follow with the same counters once Treaty runs their tests.
+The Tests tab's `go test -coverprofile` runs are replaced by this instrumentation, and block coverage is drawn as the ring exactly as before. Like the Tests tab, it covers Go, JavaScript, TypeScript, C# and Python.
 
 ## Measures
 
@@ -181,7 +181,7 @@ For each interface, a matrix of implementations by the shared suites run against
 
 1. **Examples**, static and cheap: it reuses the Tests tab's filter of tests by symbol. Built.
 2. **Error congruence**, purely structural, and it pays off sentinel-error discipline right away. Built.
-3. **Treaty's own instrumentation** for Go, replacing `go test -coverprofile`, and for C# and Python, with counters attributed per test. Reach, decisions and boundaries depend on it. Built.
+3. **Treaty's own instrumentation** for Go, replacing `go test -coverprofile`, and for JavaScript, TypeScript, C# and Python, with counters attributed per test. Reach, decisions and boundaries depend on it. Built.
 4. **Contract-scoped reach**, then **decisions** and **boundaries**, all read from the same counters. Built.
 5. **Pseudo-tested detection**, the cheapest real evidence of sensitivity, and it maps to contracts one to one.
 6. **Port conformance**. Dropped on October 6, 2026: it assumes an architecture built on ports, and Treaty serves five.
@@ -224,6 +224,15 @@ Expression-bodied members, switch expressions and the conditional operator count
 - a boundary is a comparison with a module constant whose name is upper case and whose value is a number, named `NAME`, `alias.NAME` or as imported with `from`; the value passes through a call that records where it fell and returns it.
 
 Each test's run starts and ends with pytest's protocol for it, and a parametrized test's cases are its subtests, named by their ids. Outcomes stream to Treaty as the run goes. A file whose copy does not compile is imported as it is, and the map lists it. The whole of Python 3.13's standard library, 574 files, instruments and compiles.
+
+**JavaScript and TypeScript instrumentation.** Treaty runs each package's tests with the runner it uses: Vitest when the nearest package that names a runner depends on it or has a `vitest.config` file, Jest when it depends on Jest, has a `jest.config` file or a `jest` key, and otherwise node:test. One run covers each package's tests, apart from named tests, which run under the runner's name filter. Every runner is given rewritten copies of the tree's scripts in place of the files, so the tree is never touched: Vitest through a plugin in a config that loads the package's own, Jest through a transform that wraps the package's own, Babel's by default, and node:test through Node's module hooks, which reach `require` too. Only functions count, as in Go. It counts what Go's does, with these differences:
+
+- a body that is a single statement, as in `if (x) return`, is wrapped in braces so it can count, and an arrow function's expression body counts through a call that returns its value;
+- blocks include `else`, `catch`, `finally` and each `case`; a function's directives, such as `"use strict"`, stay first;
+- the conditions of `if`, `while`, `do` and a three-part `for` count both outcomes, and so do the operands of `&&` and `||` in one, unless it holds a conditional expression, an arrow function, `??`, a comma or an assignment at its top;
+- a boundary is a comparison with an exported constant whose name is upper case and whose value is a number, named `NAME` or `alias.NAME`.
+
+TypeScript's types, and Flow's in a file marked `@flow`, are left as they are, and JSX is read as one value. ts-jest's type checks are turned off, since counting a condition hides the narrowing it does. Before a run, Node parses each copy; one that does not parse where its original does runs as it is, and the map lists it. Each test's run starts and ends with hooks a setup file adds, and a test that takes values, as `test.each` does, has its cases as subtests. Outcomes stream to Treaty as the run goes. Projects a Vitest config declares inline are covered; those it names by path run their own configs, measuring nothing. Over 27,000 files from vscode, zod, date-fns, excalidraw, React and npm packages instrument and parse.
 
 **Reach, decisions and boundaries** show under Tests run in a module's metrics and a contract's inspector, in the live map, with Before empty since runs measure the working tree. A contract's code is its body or its methods' bodies and every function they call within the module; only tests that use the contract count. For a module, only tests that use one of its top-level contracts count. Reach is blocks run of all blocks, decisions are outcomes reached of all outcomes, and boundaries are comparisons seen below, at and above of all comparisons with exported constants (at and one side for `==` and `!=`).
 

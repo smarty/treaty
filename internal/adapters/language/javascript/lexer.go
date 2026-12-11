@@ -16,6 +16,10 @@ const (
 	tokenNumber
 	tokenString
 	tokenOperator
+
+	// tokenJSX marks where a JSX element opens or closes. Only the
+	// instrumenter makes them, so it can treat an element as one value.
+	tokenJSX
 )
 
 // operators are the multi-character operators, longest first. Angle
@@ -48,6 +52,20 @@ type lexer struct {
 	jsx     bool
 	newline bool
 	tokens  []token
+	jsxSpan jsxSpans
+
+	// fresh is set where an embedded expression starts, in JSX or a
+	// template literal, so an expression may come next whatever the last
+	// token was.
+	fresh bool
+}
+
+// jsxSpans are where JSX sits in a file, as byte offsets from the first
+// byte to the one after the last: each element, from its < to its last >,
+// and each embedded expression, inside its braces.
+type jsxSpans struct {
+	elements    [][2]int
+	expressions [][2]int
 }
 
 // is reports whether the token is the given operator or identifier text.
@@ -69,13 +87,37 @@ func (this token) is(text string) bool {
 // Returns:
 //   - result: the tokens.
 func lex(src []byte, jsx bool) []token {
+	tokens, _ := lexSpans(src, jsx)
+	return tokens
+}
+
+// lexSpans lexes like lex, and also says where JSX elements and their
+// embedded expressions sit among the tokens, since an element gives only
+// its tag names and expressions.
+func lexSpans(src []byte, jsx bool) ([]token, jsxSpans) {
 	this := &lexer{src: src, line: 1, jsx: jsx, newline: true}
 	if strings.HasPrefix(string(src), "#!") {
 		this.skipLine()
 	}
 
 	this.code(false)
-	return this.tokens
+	return this.tokens, this.jsxSpan
+}
+
+// nested lexes one embedded expression of a JSX element, recording where
+// its tokens are.
+func (this *lexer) nested() {
+	start := this.pos
+	this.fresh = true
+	this.code(true)
+	this.jsxSpan.expressions = append(this.jsxSpan.expressions, [2]int{start, max(this.pos-1, start)})
+}
+
+// spanElement lexes one JSX element, recording where its tokens are.
+func (this *lexer) spanElement() {
+	start := this.pos
+	this.element()
+	this.jsxSpan.elements = append(this.jsxSpan.elements, [2]int{start, this.pos})
 }
 
 // code lexes until the end of the source or, when nested, until the brace
@@ -112,7 +154,7 @@ func (this *lexer) code(nested bool) {
 		case c == '/' && this.expressionNext():
 			this.regex()
 		case c == '<' && this.jsx && this.expressionNext() && this.jsxNext():
-			this.element()
+			this.spanElement()
 		case isDigit(c) || (c == '.' && isDigit(this.peek(1))):
 			start := this.pos
 			for this.pos < len(this.src) {
@@ -190,6 +232,23 @@ func (this *lexer) element() {
 		this.emit(tokenOperator, this.pos-1)
 	}
 
+	// A TypeScript component may take type arguments, as in <List<Item>.
+	if this.space(); this.peek(0) == '<' {
+		for depth := 0; this.pos < len(this.src); this.pos++ {
+			if c := this.src[this.pos]; c == '<' {
+				depth++
+			} else if c == '>' {
+				if depth--; depth == 0 {
+					this.pos++
+					break
+				}
+			} else if c == '\n' {
+				this.line++
+				this.newline = true
+			}
+		}
+	}
+
 	for this.pos < len(this.src) {
 		c := this.src[this.pos]
 		switch {
@@ -206,7 +265,7 @@ func (this *lexer) element() {
 			return
 		case c == '{':
 			this.pos++
-			this.code(true)
+			this.nested()
 		case c == '"' || c == '\'':
 			this.pos++
 			for this.pos < len(this.src) && this.src[this.pos] != c {
@@ -242,10 +301,10 @@ func (this *lexer) children() {
 			this.pos++
 			return
 		case c == '<':
-			this.element()
+			this.spanElement()
 		case c == '{':
 			this.pos++
-			this.code(true)
+			this.nested()
 		default:
 			this.pos++
 		}
@@ -254,13 +313,13 @@ func (this *lexer) children() {
 
 func (this *lexer) emit(kind tokenKind, start int) {
 	this.tokens = append(this.tokens, token{kind: kind, text: string(this.src[start:this.pos]), line: this.line, start: start, end: this.pos, newline: this.newline})
-	this.newline = false
+	this.newline, this.fresh = false, false
 }
 
 // expressionNext reports whether an expression may start here, which tells
 // a regular expression from division and JSX from less-than.
 func (this *lexer) expressionNext() bool {
-	if len(this.tokens) == 0 {
+	if len(this.tokens) == 0 || this.fresh {
 		return true
 	}
 
@@ -409,12 +468,12 @@ func (this *lexer) template() {
 		case c == '`':
 			this.pos++
 			this.tokens = append(this.tokens, token{kind: tokenString, text: string(this.src[start:this.pos]), line: startLine, start: start, end: this.pos, newline: this.newline})
-			this.newline = false
+			this.newline, this.fresh = false, false
 			return
 		case c == '$' && this.peek(1) == '{':
 			this.pos += 2
 			this.tokens = append(this.tokens, token{kind: tokenString, text: string(this.src[start:this.pos]), line: startLine, start: start, end: this.pos, newline: this.newline})
-			this.newline = false
+			this.newline, this.fresh = false, true
 			this.code(true)
 			start, startLine = this.pos-1, this.line
 		case c == '\n':

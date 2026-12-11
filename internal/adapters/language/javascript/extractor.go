@@ -45,6 +45,9 @@ type fileState struct {
 	reexports []reexport
 	reachable map[string]bool
 	aliases   *aliases
+	test      bool
+	typed     bool
+	jsx       bool
 }
 
 // importBinding is a local name bound to another file's export.
@@ -116,9 +119,24 @@ func NewExtractor() *Extractor {
 //   - result: the normalized graph, without layers.
 //   - err: a file could not be read.
 func (this *Extractor) Extract(root string) (result *graph.Graph, err error) {
-	found, err := walk(root)
+	read, err := extract(root, false)
+	return read.graph, err
+}
+
+// extraction is what extract reads: the graph and each file's parse.
+type extraction struct {
+	graph  *graph.Graph
+	states []*fileState
+}
+
+// extract reads root's JavaScript and TypeScript files into one graph,
+// with test files when tests is set. A test file's top-level names are
+// always qualified by its file's name, so the other files' symbols keep
+// the ids Extract gives them.
+func extract(root string, tests bool) (read extraction, err error) {
+	found, err := walk(root, tests)
 	if err != nil {
-		return nil, err
+		return extraction{}, err
 	}
 
 	sources, scripts, typed := map[string][]byte{}, map[string][]byte{}, map[string]bool{}
@@ -126,7 +144,7 @@ func (this *Extractor) Extract(root string) (result *graph.Graph, err error) {
 	for _, file := range found.files {
 		src, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
 		if err != nil {
-			return nil, err
+			return extraction{}, err
 		}
 
 		sources[file], scripts[file], typed[file] = src, src, typeScript(file)
@@ -142,7 +160,7 @@ func (this *Extractor) Extract(root string) (result *graph.Graph, err error) {
 		}
 	}
 
-	result = graph.New()
+	result := graph.New()
 	made := &aliases{graph: result, made: map[string]string{}}
 	var states []*fileState
 	byPath := map[string]*fileState{}
@@ -159,6 +177,9 @@ func (this *Extractor) Extract(root string) (result *graph.Graph, err error) {
 			bindings:   map[string]importBinding{},
 			reachable:  map[string]bool{},
 			aliases:    made,
+			test:       isTest(file),
+			typed:      typed[file] || flow(src),
+			jsx:        !typed[file] || strings.HasSuffix(file, ".tsx"),
 		}
 
 		if component(file) && state.exports["default"] == "" {
@@ -173,7 +194,7 @@ func (this *Extractor) Extract(root string) (result *graph.Graph, err error) {
 		}
 
 		for _, declaration := range state.declarations {
-			if declaration.owner == nil {
+			if declaration.owner == nil && !state.test {
 				if declaredIn[dir][declaration.name] == nil {
 					declaredIn[dir][declaration.name] = map[string]bool{}
 				}
@@ -185,13 +206,19 @@ func (this *Extractor) Extract(root string) (result *graph.Graph, err error) {
 
 	stems := map[string]int{}
 	for _, file := range found.files {
-		stems[path.Join(path.Dir(file), stem(file))]++
+		if !isTest(file) {
+			stems[path.Join(path.Dir(file), stem(file))]++
+		}
 	}
 
 	// A qualifier is the file's name without its extensions, or with its
 	// dots made underscores when another file in the directory shares that
-	// stem, as a.ts and a.mjs do.
+	// stem, as a.ts and a.mjs do. A test file's is always the latter.
 	qualify := func(state *fileState, name string) string {
+		if state.test {
+			return strings.ReplaceAll(path.Base(state.path), ".", "_") + "/" + name
+		}
+
 		if len(declaredIn[path.Dir(state.path)][name]) < 2 {
 			return name
 		}
@@ -284,7 +311,7 @@ func (this *Extractor) Extract(root string) (result *graph.Graph, err error) {
 	}
 
 	result.Normalize()
-	return result, nil
+	return extraction{graph: result, states: states}, nil
 }
 
 // Source reads one file under root.
@@ -698,11 +725,14 @@ func (this tree) private(dir string) bool {
 }
 
 // skippedDir reports whether a directory holds dependencies, build output,
-// tests or tooling rather than source.
-func skippedDir(name string) bool {
+// tests or tooling rather than source. A __tests__ directory is read when
+// tests is set.
+func skippedDir(name string, tests bool) bool {
 	switch name {
 	case "node_modules", "bower_components", "vendor", "testdata", "dist", "build", "coverage":
 		return true
+	case "__tests__":
+		return !tests
 	}
 
 	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")
@@ -718,6 +748,18 @@ func isSource(name string) bool {
 
 	stem := strings.TrimSuffix(name, extension)
 	return !strings.HasSuffix(stem, ".d") && !strings.HasSuffix(stem, ".min") && !strings.Contains(name, ".test.") && !strings.Contains(name, ".spec.")
+}
+
+// isTest reports whether a file holds tests: a .test. or .spec. file, or
+// any script in a __tests__ directory.
+func isTest(file string) bool {
+	name := path.Base(file)
+	extension := path.Ext(name)
+	if !slices.Contains(sourceExtensions, extension) || strings.HasSuffix(strings.TrimSuffix(name, extension), ".d") {
+		return false
+	}
+
+	return strings.Contains(name, ".test.") || strings.Contains(name, ".spec.") || slices.Contains(strings.Split(path.Dir(file), "/"), "__tests__")
 }
 
 // stem is a file's name without any of its extensions.
@@ -830,8 +872,9 @@ func typeScript(name string) bool {
 }
 
 // walk lists every source file under root, with the package.json and
-// compiler config of each directory that has one.
-func walk(root string) (result tree, err error) {
+// compiler config of each directory that has one, and the test files when
+// tests is set.
+func walk(root string, tests bool) (result tree, err error) {
 	result = tree{manifests: map[string]*manifest{}, configs: map[string]*compilerConfig{}}
 	err = filepath.WalkDir(root, func(current string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -841,7 +884,7 @@ func walk(root string) (result tree, err error) {
 		relative, _ := filepath.Rel(root, current)
 		relative = filepath.ToSlash(relative)
 		if entry.IsDir() {
-			if current != root && skippedDir(entry.Name()) {
+			if current != root && skippedDir(entry.Name(), tests) {
 				return filepath.SkipDir
 			}
 
@@ -856,7 +899,7 @@ func walk(root string) (result tree, err error) {
 			return nil
 		}
 
-		if isSource(entry.Name()) {
+		if tests && isTest(relative) || isSource(entry.Name()) && !isTest(relative) {
 			result.files = append(result.files, relative)
 		}
 
